@@ -5,7 +5,7 @@
     android:background="#0F172A"
     android:orientation="vertical">
 
-    <!-- Vault Top Header -->
+    <!-- Top Header -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -22,6 +22,7 @@
             android:orientation="vertical">
 
             <TextView
+                android:id="@+id/tvVaultTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Privacy Vault"
@@ -48,50 +49,65 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- 3-Tab Navigation Bar -->
+    <!-- 4-Tab Navigation Bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="#1E293B"
         android:orientation="horizontal"
-        android:paddingHorizontal="8dp"
+        android:paddingHorizontal="6dp"
         android:paddingBottom="8dp">
 
         <Button
             android:id="@+id/tabQueue"
             android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="4dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="3dp"
             android:layout_weight="1"
             android:backgroundTint="#0284C7"
+            android:padding="0dp"
             android:text="Queue"
             android:textColor="#FFFFFF"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <Button
             android:id="@+id/tabFolders"
             android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_marginHorizontal="4dp"
+            android:layout_height="38dp"
+            android:layout_marginHorizontal="3dp"
             android:layout_weight="1"
             android:backgroundTint="#334155"
+            android:padding="0dp"
             android:text="Folders"
             android:textColor="#FFFFFF"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/tabIntruders"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_marginHorizontal="3dp"
+            android:layout_weight="1"
+            android:backgroundTint="#334155"
+            android:padding="0dp"
+            android:text="Intruders"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp" />
 
         <Button
             android:id="@+id/tabSettings"
             android:layout_width="0dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="4dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="3dp"
             android:layout_weight="1"
             android:backgroundTint="#334155"
+            android:padding="0dp"
             android:text="Control"
             android:textColor="#FFFFFF"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- TAB 1: Live Countdown Queue -->
+    <!-- TAB 1: Queue -->
     <LinearLayout
         android:id="@+id/layoutTabQueue"
         android:layout_width="match_parent"
@@ -115,7 +131,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="40dp"
             android:gravity="center"
-            android:text="No pending photos or videos.\nStart Auto-Delete from Control tab, then take photos with Camera or WhatsApp."
+            android:text="No pending photos or videos."
             android:textColor="#64748B"
             android:textSize="14sp" />
 
@@ -126,7 +142,7 @@
             android:layout_weight="1" />
     </LinearLayout>
 
-    <!-- TAB 2: Folder & Wipe Rules -->
+    <!-- TAB 2: Folders & Wipe Rules -->
     <ScrollView
         android:id="@+id/layoutTabFolders"
         android:layout_width="match_parent"
@@ -152,7 +168,7 @@
             <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/swMainCamera"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="50dp"
                 android:text="Main Camera (DCIM/Camera)"
                 android:textColor="#F8FAFC"
                 android:textSize="15sp" />
@@ -160,15 +176,15 @@
             <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/swWaSent"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:text="WhatsApp Sent (Your camera/sent media)"
+                android:layout_height="50dp"
+                android:text="WhatsApp Sent (Your sent media)"
                 android:textColor="#F8FAFC"
                 android:textSize="15sp" />
 
             <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/swWaGallery"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="50dp"
                 android:text="WhatsApp Gallery (Received media)"
                 android:textColor="#F8FAFC"
                 android:textSize="15sp" />
@@ -176,7 +192,7 @@
             <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/swScreenshots"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="50dp"
                 android:text="Screenshots (DCIM &amp; Pictures)"
                 android:textColor="#F8FAFC"
                 android:textSize="15sp" />
@@ -184,14 +200,14 @@
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:layout_marginVertical="14dp"
+                android:layout_marginVertical="12dp"
                 android:background="#334155" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
-                android:text="Media &amp; Deletion Method"
+                android:text="Media, Wipe &amp; Privacy"
                 android:textColor="#38BDF8"
                 android:textSize="14sp"
                 android:textStyle="bold" />
@@ -199,7 +215,7 @@
             <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/swDeleteVideos"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="50dp"
                 android:text="Also Auto-Delete Videos (.mp4, .mkv)"
                 android:textColor="#F8FAFC"
                 android:textSize="15sp" />
@@ -207,15 +223,76 @@
             <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/swSecureWipe"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
+                android:layout_height="54dp"
                 android:text="Military-Grade Secure Wipe\n(Overwrites data before deleting)"
+                android:textColor="#F8FAFC"
+                android:textSize="14sp" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/swAutoCleanExif"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:text="Auto-Strip GPS &amp; Camera EXIF on Keep\n(Removes location when keeping a photo)"
                 android:textColor="#F8FAFC"
                 android:textSize="14sp" />
 
         </LinearLayout>
     </ScrollView>
 
-    <!-- TAB 3: Timer, Permissions & Security -->
+    <!-- TAB 3: Intruder Selfie Log -->
+    <LinearLayout
+        android:id="@+id/layoutTabIntruders"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Intruder Selfies (3+ wrong PINs)"
+                android:textColor="#CBD5E1"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnClearIntruders"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:backgroundTint="#DC2626"
+                android:text="Clear All"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvEmptyIntruders"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="40dp"
+            android:gravity="center"
+            android:text="No intruder attempts recorded."
+            android:textColor="#64748B"
+            android:textSize="14sp" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvIntruders"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+    </LinearLayout>
+
+    <!-- TAB 4: Control, Permissions, EXIF Cleaner & Security -->
     <ScrollView
         android:id="@+id/layoutTabSettings"
         android:layout_width="match_parent"
@@ -229,7 +306,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
-            <!-- Permissions Card -->
+            <!-- Permissions & OEM Fix Card -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -253,6 +330,24 @@
                     android:backgroundTint="#0284C7"
                     android:text="Grant Missing Permissions"
                     android:textColor="#FFFFFF" />
+
+                <Button
+                    android:id="@+id/btnOemBackgroundFix"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="#D97706"
+                    android:text="Honor / Xiaomi Background Fix (App Launch)"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Required on Honor/Xiaomi: Tap above -> Battery / App launch -> Disable 'Manage automatically' &amp; enable Auto-launch + Run in background."
+                    android:textColor="#94A3B8"
+                    android:textSize="11sp" />
             </LinearLayout>
 
             <!-- Timer Card -->
@@ -305,6 +400,34 @@
                     android:textColor="#FFFFFF" />
             </LinearLayout>
 
+            <!-- EXIF Cleaner Card -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="#1E293B"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="EXIF / GPS Location Cleaner"
+                    android:textColor="#38BDF8"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnCleanAnyPhotoExif"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="#0F766E"
+                    android:text="Clean GPS &amp; Camera Info from a Photo"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
             <!-- Security Card -->
             <LinearLayout
                 android:layout_width="match_parent"
@@ -317,7 +440,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Vault Security"
+                    android:text="Vault Security (PIN, Decoy &amp; Intruder)"
                     android:textColor="#38BDF8"
                     android:textSize="14sp"
                     android:textStyle="bold" />
@@ -330,13 +453,29 @@
                     android:text="Unlock with Fingerprint / Biometric"
                     android:textColor="#F8FAFC" />
 
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swIntruderSelfie"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:text="Intruder Selfie (on 3 wrong PINs)"
+                    android:textColor="#F8FAFC" />
+
                 <Button
                     android:id="@+id/btnChangePin"
                     android:layout_width="match_parent"
                     android:layout_height="46dp"
                     android:layout_marginTop="8dp"
                     android:backgroundTint="#475569"
-                    android:text="Change 4-Digit Secret PIN"
+                    android:text="Change Real 4-Digit PIN"
+                    android:textColor="#FFFFFF" />
+
+                <Button
+                    android:id="@+id/btnSetDecoyPin"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="#7C3AED"
+                    android:text="Set Fake / Decoy 4-Digit PIN"
                     android:textColor="#FFFFFF" />
             </LinearLayout>
 
