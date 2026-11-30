@@ -48,13 +48,13 @@ public class VaultActivity extends AppCompatActivity {
 
     private Button tabQueue, tabFolders, tabIntruders, tabSettings;
     private Button btnFixPermissions, btnOemBackgroundFix, btnStartAutoDelete, btnStopAutoDelete;
-    private Button btnLockVault, btnChangePin, btnSetDecoyPin, btnClearIntruders, btnCleanAnyPhotoExif;
+    private Button btnLockVault, btnChangePin, btnSetDecoyPin, btnClearIntruders, btnCleanAnyPhotoExif, btnPanicWipeNow;
 
     private LinearLayout layoutTabQueue, layoutTabIntruders;
     private ScrollView layoutTabFolders, layoutTabSettings;
 
     private SwitchCompat swMainCamera, swWaSent, swWaGallery, swScreenshots, swDeleteVideos;
-    private SwitchCompat swSecureWipe, swAutoCleanExif, swFingerprint, swIntruderSelfie;
+    private SwitchCompat swSecureWipe, swAutoCleanExif, swFingerprint, swIntruderSelfie, swPanicOnWrongPin;
 
     private PendingMediaAdapter adapter;
     private IntruderAdapter intruderAdapter;
@@ -145,6 +145,7 @@ public class VaultActivity extends AppCompatActivity {
         btnSetDecoyPin = findViewById(R.id.btnSetDecoyPin);
         btnClearIntruders = findViewById(R.id.btnClearIntruders);
         btnCleanAnyPhotoExif = findViewById(R.id.btnCleanAnyPhotoExif);
+        btnPanicWipeNow = findViewById(R.id.btnPanicWipeNow);
 
         layoutTabQueue = findViewById(R.id.layoutTabQueue);
         layoutTabFolders = findViewById(R.id.layoutTabFolders);
@@ -160,6 +161,7 @@ public class VaultActivity extends AppCompatActivity {
         swAutoCleanExif = findViewById(R.id.swAutoCleanExif);
         swFingerprint = findViewById(R.id.swFingerprint);
         swIntruderSelfie = findViewById(R.id.swIntruderSelfie);
+        swPanicOnWrongPin = findViewById(R.id.swPanicOnWrongPin);
 
         if (isDecoyMode) {
             tvVaultTitle.setText("Storage Manager");
@@ -200,7 +202,7 @@ public class VaultActivity extends AppCompatActivity {
                 bgExecutor.execute(() -> {
                     AutoDeleteManager.permanentlyDeleteFile(VaultActivity.this, new File(item.path), secure);
                     uiHandler.post(() -> {
-                        Toast.makeText(VaultActivity.this, "Permanently wiped.", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(VaultActivity.this, "3-Pass Permanently Wiped.", Toast.LENGTH_SHORT).show();
                         refreshQueueData();
                     });
                 });
@@ -252,6 +254,7 @@ public class VaultActivity extends AppCompatActivity {
             swAutoCleanExif.setChecked(false);
             swFingerprint.setChecked(false);
             swIntruderSelfie.setChecked(false);
+            swPanicOnWrongPin.setChecked(false);
             return;
         }
 
@@ -267,10 +270,11 @@ public class VaultActivity extends AppCompatActivity {
         swAutoCleanExif.setChecked(sp.getBoolean(AutoDeleteManager.KEY_AUTO_CLEAN_EXIF, true));
         swFingerprint.setChecked(sp.getBoolean(AutoDeleteManager.KEY_USE_BIOMETRIC, false));
         swIntruderSelfie.setChecked(sp.getBoolean(AutoDeleteManager.KEY_INTRUDER_SELFIE, false));
+        swPanicOnWrongPin.setChecked(sp.getBoolean(AutoDeleteManager.KEY_PANIC_ON_5_FAILS, false));
     }
 
     private void setupSwitchListeners() {
-        if (isDecoyMode) return; // Decoy changes never modify real vault settings
+        if (isDecoyMode) return;
 
         SharedPreferences sp = AutoDeleteManager.prefs(this);
         swMainCamera.setOnCheckedChangeListener((b, c) -> sp.edit().putBoolean(AutoDeleteManager.KEY_FOLDER_CAMERA, c).apply());
@@ -281,6 +285,7 @@ public class VaultActivity extends AppCompatActivity {
         swSecureWipe.setOnCheckedChangeListener((b, c) -> sp.edit().putBoolean(AutoDeleteManager.KEY_SECURE_WIPE, c).apply());
         swAutoCleanExif.setOnCheckedChangeListener((b, c) -> sp.edit().putBoolean(AutoDeleteManager.KEY_AUTO_CLEAN_EXIF, c).apply());
         swFingerprint.setOnCheckedChangeListener((b, c) -> sp.edit().putBoolean(AutoDeleteManager.KEY_USE_BIOMETRIC, c).apply());
+        swPanicOnWrongPin.setOnCheckedChangeListener((b, c) -> sp.edit().putBoolean(AutoDeleteManager.KEY_PANIC_ON_5_FAILS, c).apply());
 
         swIntruderSelfie.setOnCheckedChangeListener((btn, checked) -> {
             if (checked) {
@@ -299,6 +304,7 @@ public class VaultActivity extends AppCompatActivity {
 
     private void setupControlListeners() {
         if (isDecoyMode) {
+            btnPanicWipeNow.setOnClickListener(v -> Toast.makeText(this, "Queue is empty.", Toast.LENGTH_SHORT).show());
             btnFixPermissions.setOnClickListener(v -> Toast.makeText(this, "No actions available.", Toast.LENGTH_SHORT).show());
             btnOemBackgroundFix.setOnClickListener(v -> Toast.makeText(this, "No actions available.", Toast.LENGTH_SHORT).show());
             btnStartAutoDelete.setOnClickListener(v -> Toast.makeText(this, "Enabled.", Toast.LENGTH_SHORT).show());
@@ -309,6 +315,19 @@ public class VaultActivity extends AppCompatActivity {
             btnCleanAnyPhotoExif.setOnClickListener(v -> Toast.makeText(this, "Not available.", Toast.LENGTH_SHORT).show());
             return;
         }
+
+        btnPanicWipeNow.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Panic Wipe All Pending?")
+                .setMessage("This will immediately 3-pass overwrite & permanently destroy all pending items and thumbnail caches.")
+                .setPositiveButton("Wipe All", (d, w) -> bgExecutor.execute(() -> {
+                    AutoDeleteManager.panicWipeAllPending(VaultActivity.this);
+                    uiHandler.post(() -> {
+                        Toast.makeText(VaultActivity.this, "All pending items wiped!", Toast.LENGTH_SHORT).show();
+                        refreshQueueData();
+                    });
+                }))
+                .setNegativeButton("Cancel", null)
+                .show());
 
         btnFixPermissions.setOnClickListener(v -> requestNextMissingPermission());
         btnOemBackgroundFix.setOnClickListener(v -> openOemBackgroundSettings());
@@ -403,7 +422,6 @@ public class VaultActivity extends AppCompatActivity {
             }
         }
 
-        // Universal fallback: Opens App Info -> Battery -> App launch
         try {
             Intent appDetails = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
             appDetails.setData(Uri.parse("package:" + getPackageName()));
@@ -492,7 +510,7 @@ public class VaultActivity extends AppCompatActivity {
     private void refreshQueueData() {
         if (isDecoyMode) {
             adapter.setItems(Collections.emptyList());
-            tvQueueSummary.setText("Pending items waiting for deletion: 0");
+            tvQueueSummary.setText("Pending items: 0");
             tvEmptyQueue.setVisibility(View.VISIBLE);
             return;
         }
@@ -502,7 +520,7 @@ public class VaultActivity extends AppCompatActivity {
             List<PendingMediaItem> list = AutoDeleteManager.getPendingMediaItems(VaultActivity.this);
             uiHandler.post(() -> {
                 adapter.setItems(list);
-                tvQueueSummary.setText("Pending items waiting for deletion: " + list.size());
+                tvQueueSummary.setText("Pending items: " + list.size());
                 tvEmptyQueue.setVisibility(list.isEmpty() ? View.VISIBLE : View.GONE);
             });
         });
