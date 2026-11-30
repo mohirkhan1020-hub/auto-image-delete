@@ -14,6 +14,8 @@ import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.os.FileObserver;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -28,7 +30,9 @@ import androidx.work.OneTimeWorkRequest;
 import androidx.work.WorkManager;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -38,10 +42,22 @@ public class CameraMonitorService extends Service {
     private static final String CHANNEL_ID = "camera_monitor_channel";
     private static final int NOTIFICATION_ID = 1001;
     private static final String KEY_SCHEDULED_IDS = "scheduled_media_ids";
+    private static final long WHATSAPP_POLL_INTERVAL_MS = 15000L; // 15 seconds fallback scan
 
     private HandlerThread handlerThread;
     private Handler backgroundHandler;
     private ContentObserver mediaObserver;
+    private final List<FileObserver> whatsappObservers = new ArrayList<>();
+
+    private final Runnable whatsappPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            checkForNewWhatsAppPhotos();
+            if (backgroundHandler != null) {
+                backgroundHandler.postDelayed(this, WHATSAPP_POLL_INTERVAL_MS);
+            }
+        }
+    };
 
     @Override
     public void onCreate() {
@@ -52,7 +68,7 @@ public class CameraMonitorService extends Service {
         handlerThread.start();
         backgroundHandler = new Handler(handlerThread.getLooper());
 
-        // Watches Android's MediaStore for new photos taken by the main Camera app
+        // 1. Watch main Camera photos via MediaStore
         mediaObserver = new ContentObserver(backgroundHandler) {
             @Override
             public void onChange(boolean selfChange) {
@@ -72,6 +88,9 @@ public class CameraMonitorService extends Service {
                 true,
                 mediaObserver
         );
+
+        // 2. Watch WhatsApp & WhatsApp Business "Sent" folders directly
+        setupWhatsAppObservers();
     }
 
     @Override
@@ -92,18 +111,63 @@ public class CameraMonitorService extends Service {
             startForeground(NOTIFICATION_ID, notification);
         }
 
-        // Run an initial check in case a photo was just taken
-        backgroundHandler.post(this::checkForNewCameraPhotos);
+        backgroundHandler.removeCallbacks(whatsappPollRunnable);
+        backgroundHandler.post(() -> {
+            checkForNewCameraPhotos();
+            checkForNewWhatsAppPhotos();
+        });
+        backgroundHandler.postDelayed(whatsappPollRunnable, WHATSAPP_POLL_INTERVAL_MS);
 
         return START_STICKY;
     }
 
+    private List<File> getWhatsAppSentFolders() {
+        List<File> folders = new ArrayList<>();
+        @SuppressWarnings("deprecation")
+        File root = Environment.getExternalStorageDirectory();
+
+        // Android 11+ paths & Android 10/older paths for WhatsApp and WhatsApp Business
+        folders.add(new File(root, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/Sent"));
+        folders.add(new File(root, "WhatsApp/Media/WhatsApp Images/Sent"));
+        folders.add(new File(root, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Images/Sent"));
+        folders.add(new File(root, "WhatsApp Business/Media/WhatsApp Business Images/Sent"));
+        return folders;
+    }
+
+    private void setupWhatsAppObservers() {
+        int mask = FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO;
+        for (File dir : getWhatsAppSentFolders()) {
+            if (!dir.exists() || !dir.isDirectory()) {
+                continue;
+            }
+            FileObserver observer;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                observer = new FileObserver(dir, mask) {
+                    @Override
+                    public void onEvent(int event, @Nullable String path) {
+                        if (path != null && backgroundHandler != null) {
+                            backgroundHandler.post(() -> checkForNewWhatsAppPhotos());
+                        }
+                    }
+                };
+            } else {
+                observer = new FileObserver(dir.getAbsolutePath(), mask) {
+                    @Override
+                    public void onEvent(int event, @Nullable String path) {
+                        if (path != null && backgroundHandler != null) {
+                            backgroundHandler.post(() -> checkForNewWhatsAppPhotos());
+                        }
+                    }
+                };
+            }
+            observer.startWatching();
+            whatsappObservers.add(observer);
+        }
+    }
+
     private void checkForNewCameraPhotos() {
         SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS_NAME, MODE_PRIVATE);
-        boolean enabled = prefs.getBoolean(MainActivity.KEY_ENABLED, false);
-        if (!enabled) {
-            return;
-        }
+        if (!prefs.getBoolean(MainActivity.KEY_ENABLED, false)) return;
 
         long startTimeSec = prefs.getLong(MainActivity.KEY_START_TIME_SEC, System.currentTimeMillis() / 1000L);
         long delayMinutes = prefs.getLong(MainActivity.KEY_TIMER_MINUTES, 5);
@@ -146,21 +210,19 @@ public class CameraMonitorService extends Service {
                     ? cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH) : -1;
 
             while (cursor.moveToNext()) {
-                // Skip files still being written by the Camera app
                 if (pendingCol != -1 && cursor.getInt(pendingCol) != 0) {
                     continue;
                 }
 
                 long mediaId = cursor.getLong(idCol);
-                String mediaIdStr = String.valueOf(mediaId);
-                if (scheduledIds.contains(mediaIdStr)) {
+                String uniqueKey = "media_" + mediaId;
+                if (scheduledIds.contains(uniqueKey)) {
                     continue;
                 }
 
                 String filePath = (dataCol != -1) ? cursor.getString(dataCol) : null;
                 String relPath = (relPathCol != -1) ? cursor.getString(relPathCol) : null;
 
-                // Only target main Camera photos (DCIM/Camera) so Screenshots/WhatsApp are safe
                 boolean isCameraFolder = false;
                 if (filePath != null && filePath.toLowerCase(Locale.US).contains("/dcim/camera")) {
                     isCameraFolder = true;
@@ -168,46 +230,94 @@ public class CameraMonitorService extends Service {
                     isCameraFolder = true;
                 }
 
-                if (!isCameraFolder || filePath == null) {
-                    continue;
-                }
+                if (!isCameraFolder || filePath == null) continue;
 
                 File file = new File(filePath);
-                if (!file.exists()) {
-                    continue;
-                }
+                if (!file.exists()) continue;
 
                 Uri itemUri = ContentUris.withAppendedId(collection, mediaId);
-                schedulePermanentDelete(mediaIdStr, filePath, itemUri.toString(), delayMinutes);
+                schedulePermanentDelete(uniqueKey, filePath, itemUri.toString(), delayMinutes);
 
-                scheduledIds.add(mediaIdStr);
+                scheduledIds.add(uniqueKey);
                 updatedSet = true;
             }
         } catch (Exception ignored) {
         }
 
         if (updatedSet) {
-            // Keep stored set compact
-            if (scheduledIds.size() > 200) {
-                scheduledIds.clear();
-            }
-            prefs.edit().putStringSet(KEY_SCHEDULED_IDS, scheduledIds).apply();
+            saveScheduledIds(prefs, scheduledIds);
         }
     }
 
-    private void schedulePermanentDelete(String mediaId, String filePath, String mediaUri, long delayMinutes) {
-        Data inputData = new Data.Builder()
-                .putString(DeleteWorker.KEY_FILE_PATH, filePath)
-                .putString(DeleteWorker.KEY_MEDIA_URI, mediaUri)
-                .build();
+    private void checkForNewWhatsAppPhotos() {
+        SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS_NAME, MODE_PRIVATE);
+        if (!prefs.getBoolean(MainActivity.KEY_ENABLED, false)) return;
+
+        long startTimeMs = prefs.getLong(MainActivity.KEY_START_TIME_SEC, System.currentTimeMillis() / 1000L) * 1000L;
+        long delayMinutes = prefs.getLong(MainActivity.KEY_TIMER_MINUTES, 5);
+        Set<String> scheduledIds = new HashSet<>(prefs.getStringSet(KEY_SCHEDULED_IDS, new HashSet<>()));
+
+        boolean updatedSet = false;
+
+        for (File dir : getWhatsAppSentFolders()) {
+            if (!dir.exists() || !dir.isDirectory()) continue;
+
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+
+            for (File file : files) {
+                if (!file.isFile()) continue;
+
+                String name = file.getName().toLowerCase(Locale.US);
+                if (name.startsWith(".") || !isImageFile(name)) continue;
+
+                // Only delete photos taken/sent AFTER monitoring was turned on
+                if (file.lastModified() < startTimeMs || file.length() <= 0) continue;
+
+                String uniqueKey = "wa_" + file.getName() + "_" + file.lastModified();
+                if (scheduledIds.contains(uniqueKey)) continue;
+
+                schedulePermanentDelete(uniqueKey, file.getAbsolutePath(), null, delayMinutes);
+                scheduledIds.add(uniqueKey);
+                updatedSet = true;
+            }
+        }
+
+        if (updatedSet) {
+            saveScheduledIds(prefs, scheduledIds);
+        }
+    }
+
+    private boolean isImageFile(String lowerName) {
+        return lowerName.endsWith(".jpg")
+                || lowerName.endsWith(".jpeg")
+                || lowerName.endsWith(".png")
+                || lowerName.endsWith(".webp")
+                || lowerName.endsWith(".heic");
+    }
+
+    private void saveScheduledIds(SharedPreferences prefs, Set<String> scheduledIds) {
+        if (scheduledIds.size() > 300) {
+            scheduledIds.clear();
+        }
+        prefs.edit().putStringSet(KEY_SCHEDULED_IDS, scheduledIds).apply();
+    }
+
+    private void schedulePermanentDelete(String uniqueKey, String filePath, @Nullable String mediaUri, long delayMinutes) {
+        Data.Builder dataBuilder = new Data.Builder()
+                .putString(DeleteWorker.KEY_FILE_PATH, filePath);
+
+        if (mediaUri != null) {
+            dataBuilder.putString(DeleteWorker.KEY_MEDIA_URI, mediaUri);
+        }
 
         OneTimeWorkRequest deleteWork = new OneTimeWorkRequest.Builder(DeleteWorker.class)
                 .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
-                .setInputData(inputData)
+                .setInputData(dataBuilder.build())
                 .build();
 
         WorkManager.getInstance(getApplicationContext()).enqueueUniqueWork(
-                "auto_del_" + mediaId,
+                "auto_del_" + uniqueKey,
                 ExistingWorkPolicy.KEEP,
                 deleteWork
         );
@@ -225,7 +335,7 @@ public class CameraMonitorService extends Service {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setContentTitle("Auto-Delete Camera Active")
-                .setContentText("New camera photos will auto-delete in " + minutes + " min(s).")
+                .setContentText("Camera & WhatsApp photos auto-delete in " + minutes + " min(s).")
                 .setContentIntent(pendingIntent)
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -239,7 +349,7 @@ public class CameraMonitorService extends Service {
                     "Camera Monitor Service",
                     NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Monitors main camera folder for auto-deletion");
+            channel.setDescription("Monitors camera & WhatsApp folders for auto-deletion");
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
                 manager.createNotificationChannel(channel);
@@ -252,6 +362,14 @@ public class CameraMonitorService extends Service {
         super.onDestroy();
         if (mediaObserver != null) {
             getContentResolver().unregisterContentObserver(mediaObserver);
+        }
+        for (FileObserver observer : whatsappObservers) {
+            observer.stopWatching();
+        }
+        whatsappObservers.clear();
+
+        if (backgroundHandler != null) {
+            backgroundHandler.removeCallbacksAndMessages(null);
         }
         if (handlerThread != null) {
             handlerThread.quitSafely();
