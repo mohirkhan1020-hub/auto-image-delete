@@ -20,10 +20,12 @@ public class AutoDeleteReceiver extends BroadcastReceiver {
             try {
                 if (AutoDeleteManager.isEnabled(appContext)) {
                     AutoDeleteManager.checkAndDeleteExpiredPhotos(appContext);
-                    // Chain the next silent check 30 seconds later
-                    AutoDeleteManager.scheduleNextAlarm(appContext);
                 }
             } finally {
+                // Bug fix: ALWAYS chain next alarm in finally so exceptions never break the loop
+                if (AutoDeleteManager.isEnabled(appContext)) {
+                    AutoDeleteManager.scheduleNextAlarm(appContext);
+                }
                 pendingResult.finish();
             }
         });
