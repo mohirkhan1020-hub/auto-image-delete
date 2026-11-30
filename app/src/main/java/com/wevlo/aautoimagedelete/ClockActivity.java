@@ -31,7 +31,7 @@ import java.util.concurrent.Executors;
 
 public class ClockActivity extends AppCompatActivity {
 
-    private static final long VAULT_HOLD_DURATION_MS = 3000L; // 3 seconds hold
+    private static final long VAULT_HOLD_DURATION_MS = 9000L; // 3 seconds hold
 
     private TextView tvClockTime, tvClockSeconds, tvClockDate, tvClockTimezone, tvStopwatch;
     private Button btnStopwatchStart, btnStopwatchReset;
