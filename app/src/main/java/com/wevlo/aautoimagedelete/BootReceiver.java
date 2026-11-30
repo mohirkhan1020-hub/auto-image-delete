@@ -1,4 +1,4 @@
-package com.wevlo.aautoimagedelete;
+package com.example.autodeletecamera;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
