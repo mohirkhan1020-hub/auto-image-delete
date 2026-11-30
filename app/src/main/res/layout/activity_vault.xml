@@ -116,14 +116,31 @@
         android:orientation="vertical"
         android:padding="12dp">
 
-        <TextView
-            android:id="@+id/tvQueueSummary"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:text="Pending items waiting for deletion: 0"
-            android:textColor="#CBD5E1"
-            android:textSize="13sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvQueueSummary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Pending items: 0"
+                android:textColor="#CBD5E1"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnPanicWipeNow"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:backgroundTint="#B91C1C"
+                android:text="Wipe All Now"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/tvEmptyQueue"
@@ -207,7 +224,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
-                android:text="Media, Wipe &amp; Privacy"
+                android:text="Media, 3-Pass Wipe &amp; Privacy"
                 android:textColor="#38BDF8"
                 android:textSize="14sp"
                 android:textStyle="bold" />
@@ -223,10 +240,10 @@
             <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/swSecureWipe"
                 android:layout_width="match_parent"
-                android:layout_height="54dp"
-                android:text="Military-Grade Secure Wipe\n(Overwrites data before deleting)"
+                android:layout_height="56dp"
+                android:text="3-Pass DoD Secure Wipe + Thumbnail Scrub\n(0x00, 0xFF, Random overwrite + .thumbnails)"
                 android:textColor="#F8FAFC"
-                android:textSize="14sp" />
+                android:textSize="13sp" />
 
             <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/swAutoCleanExif"
@@ -234,7 +251,7 @@
                 android:layout_height="54dp"
                 android:text="Auto-Strip GPS &amp; Camera EXIF on Keep\n(Removes location when keeping a photo)"
                 android:textColor="#F8FAFC"
-                android:textSize="14sp" />
+                android:textSize="13sp" />
 
         </LinearLayout>
     </ScrollView>
@@ -340,14 +357,6 @@
                     android:text="Honor / Xiaomi Background Fix (App Launch)"
                     android:textColor="#FFFFFF"
                     android:textSize="12sp" />
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="Required on Honor/Xiaomi: Tap above -> Battery / App launch -> Disable 'Manage automatically' &amp; enable Auto-launch + Run in background."
-                    android:textColor="#94A3B8"
-                    android:textSize="11sp" />
             </LinearLayout>
 
             <!-- Timer Card -->
@@ -440,7 +449,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Vault Security (PIN, Decoy &amp; Intruder)"
+                    android:text="Vault Security (PIN, Decoy, Intruder &amp; Panic)"
                     android:textColor="#38BDF8"
                     android:textSize="14sp"
                     android:textStyle="bold" />
@@ -459,6 +468,14 @@
                     android:layout_height="48dp"
                     android:text="Intruder Selfie (on 3 wrong PINs)"
                     android:textColor="#F8FAFC" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swPanicOnWrongPin"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:text="Auto Panic Wipe on 5 Wrong PINs\n(Erases all pending items immediately)"
+                    android:textColor="#F87171"
+                    android:textSize="13sp" />
 
                 <Button
                     android:id="@+id/btnChangePin"
