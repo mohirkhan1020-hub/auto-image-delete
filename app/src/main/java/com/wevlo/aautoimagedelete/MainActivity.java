@@ -2,12 +2,9 @@ package com.example.autodeletecamera;
 
 import android.Manifest;
 import android.content.Intent;
-import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.widget.Button;
@@ -18,22 +15,16 @@ import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.content.ContextCompat;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
 
-    public static final String PREFS_NAME = "auto_delete_prefs";
-    public static final String KEY_ENABLED = "monitor_enabled";
-    public static final String KEY_TIMER_MINUTES = "timer_minutes";
-    public static final String KEY_START_TIME_SEC = "monitor_start_sec";
-
     private TextView tvPermissionStatus;
     private TextView tvMonitorStatus;
     private EditText etTimerMinutes;
-    private Button btnGrantPermission;
+    private Button btnGrantPermissions;
     private Button btnStartMonitor;
     private Button btnStopMonitor;
 
@@ -48,15 +39,14 @@ public class MainActivity extends AppCompatActivity {
         tvPermissionStatus = findViewById(R.id.tvPermissionStatus);
         tvMonitorStatus = findViewById(R.id.tvMonitorStatus);
         etTimerMinutes = findViewById(R.id.etTimerMinutes);
-        btnGrantPermission = findViewById(R.id.btnGrantPermission);
+        btnGrantPermissions = findViewById(R.id.btnGrantPermissions);
         btnStartMonitor = findViewById(R.id.btnStartMonitor);
         btnStopMonitor = findViewById(R.id.btnStopMonitor);
 
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        long savedMinutes = prefs.getLong(KEY_TIMER_MINUTES, 5);
+        long savedMinutes = AutoDeleteManager.getTimerMinutes(this);
         etTimerMinutes.setText(String.valueOf(savedMinutes));
 
-        btnGrantPermission.setOnClickListener(v -> requestAllPermissions());
+        btnGrantPermissions.setOnClickListener(v -> requestNextMissingPermission());
         btnStartMonitor.setOnClickListener(v -> startMonitor());
         btnStopMonitor.setOnClickListener(v -> stopMonitor());
     }
@@ -65,67 +55,73 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         updateUI();
-    }
-
-    private boolean hasStoragePermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Required on Android 11+ to silently delete photos taken by the main Camera app
-            return Environment.isExternalStorageManager();
-        } else {
-            boolean readGranted = ContextCompat.checkSelfPermission(
-                    this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
-            boolean writeGranted = ContextCompat.checkSelfPermission(
-                    this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
-            return readGranted && writeGranted;
+        // If monitoring is active, keep alarms armed
+        if (AutoDeleteManager.isEnabled(this)) {
+            AutoDeleteManager.armAllWatchers(this);
         }
     }
 
-    private void requestAllPermissions() {
-        List<String> perms = new ArrayList<>();
+    private boolean allPermissionsGranted() {
+        return AutoDeleteManager.hasStoragePermission(this)
+                && AutoDeleteManager.isBatteryOptimizationIgnored(this)
+                && AutoDeleteManager.canScheduleExactAlarms(this);
+    }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED) {
-                perms.add(Manifest.permission.POST_NOTIFICATIONS);
+    private void requestNextMissingPermission() {
+        // 1. Storage permission
+        if (!AutoDeleteManager.hasStoragePermission(this)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                    intent.setData(Uri.parse("package:" + getPackageName()));
+                    startActivity(intent);
+                } catch (Exception e) {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                }
+            } else {
+                List<String> perms = new ArrayList<>();
+                perms.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+                perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+                runtimePermissionLauncher.launch(perms.toArray(new String[0]));
             }
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES)
-                    != PackageManager.PERMISSION_GRANTED) {
-                perms.add(Manifest.permission.READ_MEDIA_IMAGES);
-            }
-        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            perms.add(Manifest.permission.READ_EXTERNAL_STORAGE);
-            perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+            return;
         }
 
-        if (!perms.isEmpty()) {
-            runtimePermissionLauncher.launch(perms.toArray(new String[0]));
-        }
-
-        // On Android 11+, open Settings to grant "All files access"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+        // 2. Ignore battery optimizations (so it runs silently even when app is closed)
+        if (!AutoDeleteManager.isBatteryOptimizationIgnored(this)) {
             try {
-                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
                 intent.setData(Uri.parse("package:" + getPackageName()));
                 startActivity(intent);
             } catch (Exception e) {
-                Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            }
+            return;
+        }
+
+        // 3. Exact alarm permission (Android 12+) so 1-minute deletion is accurate
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !AutoDeleteManager.canScheduleExactAlarms(this)) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                intent.setData(Uri.parse("package:" + getPackageName()));
                 startActivity(intent);
+            } catch (Exception ignored) {
             }
         }
     }
 
     private void startMonitor() {
-        if (!hasStoragePermission()) {
-            Toast.makeText(this, "Please grant Storage / All Files permission first!", Toast.LENGTH_LONG).show();
-            requestAllPermissions();
+        if (!AutoDeleteManager.hasStoragePermission(this)) {
+            Toast.makeText(this, "Please grant Storage permission first!", Toast.LENGTH_LONG).show();
+            requestNextMissingPermission();
             return;
         }
 
-        // Also request notification permission on Android 13+ if not yet granted
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED) {
-            runtimePermissionLauncher.launch(new String[]{Manifest.permission.POST_NOTIFICATIONS});
+        if (!AutoDeleteManager.isBatteryOptimizationIgnored(this)
+                || !AutoDeleteManager.canScheduleExactAlarms(this)) {
+            Toast.makeText(this, "Please grant Background & Exact Timer permissions for reliable deletion.", Toast.LENGTH_LONG).show();
+            requestNextMissingPermission();
+            return;
         }
 
         String text = etTimerMinutes.getText().toString().trim();
@@ -147,56 +143,46 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        // Save config & current timestamp so ONLY new photos taken from now on are deleted
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        boolean wasAlreadyRunning = prefs.getBoolean(KEY_ENABLED, false);
-        SharedPreferences.Editor editor = prefs.edit();
-        editor.putBoolean(KEY_ENABLED, true);
-        editor.putLong(KEY_TIMER_MINUTES, minutes);
-        if (!wasAlreadyRunning) {
-            editor.putLong(KEY_START_TIME_SEC, System.currentTimeMillis() / 1000L);
-        }
-        editor.apply();
-
-        Intent serviceIntent = new Intent(this, CameraMonitorService.class);
-        ContextCompat.startForegroundService(this, serviceIntent);
-
+        AutoDeleteManager.startMonitoring(this, minutes);
         updateUI();
+
         Toast.makeText(
                 this,
-                "Auto-Delete ON! Main camera photos will delete after " + minutes + " min(s).",
+                "Active silently! New Camera & WhatsApp photos will auto-delete in " + minutes + " min(s).",
                 Toast.LENGTH_LONG
         ).show();
     }
 
     private void stopMonitor() {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        prefs.edit().putBoolean(KEY_ENABLED, false).apply();
-
-        Intent serviceIntent = new Intent(this, CameraMonitorService.class);
-        stopService(serviceIntent);
-
+        AutoDeleteManager.stopMonitoring(this);
         updateUI();
-        Toast.makeText(this, "Auto-Delete Monitor stopped.", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Auto-Delete stopped.", Toast.LENGTH_SHORT).show();
     }
 
     private void updateUI() {
-        if (hasStoragePermission()) {
-            tvPermissionStatus.setText("Storage Permission: GRANTED (Ready)");
+        boolean storageOk = AutoDeleteManager.hasStoragePermission(this);
+        boolean batteryOk = AutoDeleteManager.isBatteryOptimizationIgnored(this);
+        boolean exactOk = AutoDeleteManager.canScheduleExactAlarms(this);
+
+        String statusText = "Storage Access: " + (storageOk ? "OK" : "MISSING")
+                + "\nBackground Run (No Battery Limit): " + (batteryOk ? "OK" : "MISSING")
+                + "\nExact Timer Permission: " + (exactOk ? "OK" : "MISSING");
+
+        tvPermissionStatus.setText(statusText);
+
+        if (allPermissionsGranted()) {
             tvPermissionStatus.setTextColor(0xFF2E7D32);
-            btnGrantPermission.setEnabled(false);
+            btnGrantPermissions.setEnabled(false);
+            btnGrantPermissions.setText("All Permissions Granted");
         } else {
-            tvPermissionStatus.setText("Storage Permission: NOT GRANTED (Tap below to allow)");
             tvPermissionStatus.setTextColor(0xFFD32F2F);
-            btnGrantPermission.setEnabled(true);
+            btnGrantPermissions.setEnabled(true);
+            btnGrantPermissions.setText("Grant Missing Permissions");
         }
 
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        boolean enabled = prefs.getBoolean(KEY_ENABLED, false);
-        long minutes = prefs.getLong(KEY_TIMER_MINUTES, 5);
-
-        if (enabled) {
-            tvMonitorStatus.setText("Status: ACTIVE (" + minutes + " min auto-delete)\nYou can close this app and use your normal Camera.");
+        if (AutoDeleteManager.isEnabled(this)) {
+            long mins = AutoDeleteManager.getTimerMinutes(this);
+            tvMonitorStatus.setText("Status: ACTIVE SILENTLY (" + mins + " min)\nNo notification will show. Works even if you close this app.");
             tvMonitorStatus.setTextColor(0xFF2E7D32);
         } else {
             tvMonitorStatus.setText("Status: STOPPED");
