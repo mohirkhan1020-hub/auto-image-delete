@@ -45,24 +45,26 @@ public class AutoDeleteManager {
     public static final String KEY_TIMER_MINUTES = "timer_minutes";
     public static final String KEY_START_TIME_MS = "monitor_start_ms";
 
-    // Feature toggles
+    // Folder & rule toggles
     public static final String KEY_FOLDER_CAMERA = "folder_camera";
     public static final String KEY_FOLDER_WA_SENT = "folder_wa_sent";
     public static final String KEY_FOLDER_WA_GALLERY = "folder_wa_gallery";
     public static final String KEY_FOLDER_SCREENSHOTS = "folder_screenshots";
     public static final String KEY_DELETE_VIDEOS = "delete_videos";
     public static final String KEY_SECURE_WIPE = "secure_wipe";
+    public static final String KEY_AUTO_CLEAN_EXIF = "auto_clean_exif";
 
     // Security prefs
     public static final String KEY_VAULT_PIN = "vault_pin";
+    public static final String KEY_DECOY_PIN = "decoy_pin";
     public static final String KEY_USE_BIOMETRIC = "use_biometric";
+    public static final String KEY_INTRUDER_SELFIE = "intruder_selfie";
     public static final String KEY_FIRST_TIP_SHOWN = "first_tip_shown";
 
-    // Protected / Keep list
     private static final String KEY_PROTECTED_PATHS = "protected_paths";
 
     private static final int ALARM_REQUEST_CODE = 2026;
-    private static final long CHECK_INTERVAL_MS = 30_000L;
+    private static final long CHECK_INTERVAL_MS = 60_000L; // 60s interval to avoid Honor PowerGenie throttling
     private static final String WORK_URI_WATCHER = "media_uri_watcher";
     private static final String WORK_PERIODIC_BACKUP = "periodic_delete_backup";
 
@@ -113,7 +115,6 @@ public class AutoDeleteManager {
         editor.putBoolean(KEY_ENABLED, true);
         editor.putLong(KEY_TIMER_MINUTES, minutes);
         if (!wasRunning) {
-            // Bug fix: floor to whole seconds with 2s buffer so FAT/FUSE timestamp truncation never skips a photo
             long flooredSecMs = (System.currentTimeMillis() / 1000L) * 1000L - 2000L;
             editor.putLong(KEY_START_TIME_MS, flooredSecMs);
         }
@@ -214,7 +215,6 @@ public class AutoDeleteManager {
         );
     }
 
-    // Protects (whitelists) a file so it will never be auto-deleted
     public static void protectFile(Context context, String filePath) {
         SharedPreferences sp = prefs(context);
         Set<String> set = new HashSet<>(sp.getStringSet(KEY_PROTECTED_PATHS, new HashSet<>()));
@@ -229,7 +229,6 @@ public class AutoDeleteManager {
         return new HashSet<>(prefs(context).getStringSet(KEY_PROTECTED_PATHS, new HashSet<>()));
     }
 
-    // Returns pending items for Vault Queue Countdown UI
     public static synchronized List<PendingMediaItem> getPendingMediaItems(Context context) {
         List<PendingMediaItem> items = new ArrayList<>();
         if (!isEnabled(context) || !hasStoragePermission(context)) {
@@ -293,7 +292,6 @@ public class AutoDeleteManager {
         boolean secureWipe = sp.getBoolean(KEY_SECURE_WIPE, true);
         Set<String> protectedSet = getProtectedPaths(context);
 
-        // 1. Direct physical folder scan
         for (FolderTarget target : getEnabledFolderTargets(context)) {
             if (!target.dir.exists() || !target.dir.isDirectory()) continue;
 
@@ -319,7 +317,6 @@ public class AutoDeleteManager {
             }
         }
 
-        // 2. MediaStore fallback scan (Images & optional Videos)
         scanMediaStoreForExpired(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 false, startTimeMs, expireMs, now, secureWipe, protectedSet);
 
@@ -419,7 +416,6 @@ public class AutoDeleteManager {
             }
         }
 
-        // Remove from both Images and Video MediaStore
         deleteMediaStoreEntry(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, originalPath);
         deleteMediaStoreEntry(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, originalPath);
 
@@ -446,12 +442,11 @@ public class AutoDeleteManager {
         }
     }
 
-    // Military-grade wipe: overwrites file bytes with random data, syncs disk, truncates, scrambles name, deletes
     private static void secureWipeOnly(File file) {
         try (RandomAccessFile raf = new RandomAccessFile(file, "rws")) {
             long length = raf.length();
-            byte[] buffer = new byte[65536]; // 64 KB chunks
-            long maxFullWipeBytes = 50L * 1024L * 1024L; // Full overwrite up to 50 MB
+            byte[] buffer = new byte[65536];
+            long maxFullWipeBytes = 50L * 1024L * 1024L;
 
             if (length <= maxFullWipeBytes) {
                 long written = 0;
@@ -463,7 +458,6 @@ public class AutoDeleteManager {
                     written += toWrite;
                 }
             } else {
-                // For very large videos (>50MB), wipe head (10MB) and tail (5MB) to stay fast in background
                 long headBytes = 10L * 1024L * 1024L;
                 long tailBytes = 5L * 1024L * 1024L;
                 long written = 0;
@@ -488,7 +482,6 @@ public class AutoDeleteManager {
         } catch (Exception ignored) {
         }
 
-        // Rename to scrub filename from directory entry before final unlink
         File parent = file.getParentFile();
         if (parent != null) {
             File scrambled = new File(parent, "." + UUID.randomUUID().toString().substring(0, 8));
