@@ -4,14 +4,11 @@ import android.Manifest;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.ContentResolver;
-import android.content.ContentUris;
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
-import android.provider.MediaStore;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
@@ -25,6 +22,7 @@ import java.io.File;
 public class DeleteWorker extends Worker {
 
     public static final String KEY_FILE_PATH = "file_path";
+    public static final String KEY_MEDIA_URI = "media_uri";
     private static final String CHANNEL_ID = "auto_delete_channel";
 
     public DeleteWorker(@NonNull Context context, @NonNull WorkerParameters workerParams) {
@@ -35,62 +33,46 @@ public class DeleteWorker extends Worker {
     @Override
     public Result doWork() {
         String filePath = getInputData().getString(KEY_FILE_PATH);
+        String mediaUriStr = getInputData().getString(KEY_MEDIA_URI);
+
         if (filePath == null || filePath.trim().isEmpty()) {
             return Result.failure();
         }
 
+        Context context = getApplicationContext();
         File targetFile = new File(filePath);
-        boolean deleted = true;
+        boolean deleted = false;
 
-        // 1. Permanently unlink the file from the file system (bypasses Trash/Recycle Bin)
+        // 1. Permanently delete physical file from DCIM/Camera (bypasses Trash/Recycle Bin)
         if (targetFile.exists()) {
             deleted = targetFile.delete();
+        } else {
+            deleted = true;
         }
 
-        if (!deleted && targetFile.exists()) {
-            // Retry later if file was temporarily locked
-            return Result.retry();
-        }
-
-        // 2. Remove any MediaStore entry (Android 10+ / Q and above, plus fallback scan)
-        removeMediaStoreEntry(getApplicationContext(), filePath);
-
-        // 3. Notify user that the photo was permanently deleted
-        showDeletionNotification(targetFile.getName());
-
-        return Result.success();
-    }
-
-    private void removeMediaStoreEntry(Context context, String filePath) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ContentResolver resolver = context.getContentResolver();
-            Uri collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-            String selection = MediaStore.MediaColumns.DATA + " = ?";
-            String[] selectionArgs = new String[]{filePath};
-
-            try (Cursor cursor = resolver.query(
-                    collection,
-                    new String[]{MediaStore.MediaColumns._ID},
-                    selection,
-                    selectionArgs,
-                    null
-            )) {
-                if (cursor != null) {
-                    int idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID);
-                    while (cursor.moveToNext()) {
-                        long id = cursor.getLong(idColumn);
-                        Uri itemUri = ContentUris.withAppendedId(collection, id);
-                        resolver.delete(itemUri, null, null);
-                    }
+        // 2. Remove MediaStore entry so Gallery updates immediately without Trash
+        if (mediaUriStr != null && !mediaUriStr.isEmpty()) {
+            try {
+                ContentResolver resolver = context.getContentResolver();
+                int rows = resolver.delete(Uri.parse(mediaUriStr), null, null);
+                if (rows > 0) {
+                    deleted = true;
                 }
             } catch (Exception ignored) {
-                // App-private files in getExternalFilesDir() usually do not have MediaStore entries;
-                // ignore safely if none exist or cannot be queried.
             }
         }
 
-        // Trigger MediaScanner on the deleted path so any cached entry is purged immediately
+        if (!deleted && targetFile.exists()) {
+            return Result.retry();
+        }
+
+        // 3. Force MediaScanner refresh so no stale thumbnail remains in Gallery
         MediaScannerConnection.scanFile(context, new String[]{filePath}, null, null);
+
+        // 4. Notify user
+        showDeletionNotification(targetFile.getName());
+
+        return Result.success();
     }
 
     private void showDeletionNotification(String fileName) {
@@ -102,14 +84,13 @@ public class DeleteWorker extends Worker {
                     "Auto Delete Notifications",
                     NotificationManager.IMPORTANCE_DEFAULT
             );
-            channel.setDescription("Notifies when a temporary photo is permanently deleted");
+            channel.setDescription("Notifies when a camera photo is permanently deleted");
             NotificationManager manager = context.getSystemService(NotificationManager.class);
             if (manager != null) {
                 manager.createNotificationChannel(channel);
             }
         }
 
-        // Check POST_NOTIFICATIONS permission on Android 13+ (API 33+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED) {
@@ -118,8 +99,8 @@ public class DeleteWorker extends Worker {
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_delete)
-                .setContentTitle("Photo Permanently Deleted")
-                .setContentText(fileName + " has been erased from storage.")
+                .setContentTitle("Gallery Photo Permanently Deleted")
+                .setContentText(fileName + " has been removed from DCIM/Camera.")
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setAutoCancel(true);
 
