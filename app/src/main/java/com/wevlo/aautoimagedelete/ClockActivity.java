@@ -1,5 +1,6 @@
 package com.example.autodeletecamera;
 
+import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
@@ -7,6 +8,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.view.MotionEvent;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -27,6 +29,9 @@ import java.util.TimeZone;
 
 public class ClockActivity extends AppCompatActivity {
 
+    // Change this value to set how long you must hold the clock (3000L = 3 seconds, 5000L = 5 seconds)
+    private static final long VAULT_HOLD_DURATION_MS = 10000L;
+
     private TextView tvClockTime;
     private TextView tvClockSeconds;
     private TextView tvClockDate;
@@ -40,6 +45,8 @@ public class ClockActivity extends AppCompatActivity {
     private long swElapsedMs = 0L;
     private long swStartTimestamp = 0L;
 
+    private final Runnable vaultHoldRunnable = this::handleSecretVaultTrigger;
+
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
@@ -49,6 +56,7 @@ public class ClockActivity extends AppCompatActivity {
         }
     };
 
+    @SuppressLint("ClickableViewAccessibility")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -65,20 +73,30 @@ public class ClockActivity extends AppCompatActivity {
 
         tvClockTimezone.setText(TimeZone.getDefault().getID());
 
-        // Secret Vault Gesture: Long-press on the digital clock card
-        clockTriggerArea.setOnLongClickListener(v -> {
-            handleSecretVaultTrigger();
-            return true;
+        // Custom hold duration listener: triggers only if finger is held for VAULT_HOLD_DURATION_MS
+        clockTriggerArea.setOnTouchListener((v, event) -> {
+            switch (event.getAction()) {
+                case MotionEvent.ACTION_DOWN:
+                    handler.removeCallbacks(vaultHoldRunnable);
+                    handler.postDelayed(vaultHoldRunnable, VAULT_HOLD_DURATION_MS);
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    handler.removeCallbacks(vaultHoldRunnable);
+                    return true;
+            }
+            return false;
         });
 
-        // Show one-time setup tip on very first app launch only
+        // One-time tip on very first launch
         SharedPreferences sp = AutoDeleteManager.prefs(this);
         if (!sp.getBoolean(AutoDeleteManager.KEY_FIRST_TIP_SHOWN, false)) {
             sp.edit().putBoolean(AutoDeleteManager.KEY_FIRST_TIP_SHOWN, true).apply();
-            Toast.makeText(this, "Tip: Long-press the Clock time to set up & open your Vault.", Toast.LENGTH_LONG).show();
+            long sec = VAULT_HOLD_DURATION_MS / 1000L;
+            Toast.makeText(this, "Tip: Hold the Clock time for " + sec + " seconds to open Vault.", Toast.LENGTH_LONG).show();
         }
 
-        // Functional Stopwatch so the Clock disguise is convincing
+        // Functional Stopwatch
         btnStopwatchStart.setOnClickListener(v -> {
             if (!swRunning) {
                 swStartTimestamp = System.currentTimeMillis() - swElapsedMs;
@@ -112,6 +130,7 @@ public class ClockActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         handler.removeCallbacks(ticker);
+        handler.removeCallbacks(vaultHoldRunnable);
     }
 
     private void updateClockDisplay() {
