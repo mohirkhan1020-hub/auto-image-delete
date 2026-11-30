@@ -14,4 +14,4 @@ public class BootReceiver extends BroadcastReceiver {
             }
         }
     }
-}x
+}
