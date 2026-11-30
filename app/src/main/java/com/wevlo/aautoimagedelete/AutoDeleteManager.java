@@ -30,6 +30,7 @@ import java.io.File;
 import java.io.RandomAccessFile;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -59,6 +60,7 @@ public class AutoDeleteManager {
     public static final String KEY_DECOY_PIN = "decoy_pin";
     public static final String KEY_USE_BIOMETRIC = "use_biometric";
     public static final String KEY_INTRUDER_SELFIE = "intruder_selfie";
+    public static final String KEY_PANIC_ON_5_FAILS = "panic_on_5_fails";
     public static final String KEY_FIRST_TIP_SHOWN = "first_tip_shown";
 
     private static final String KEY_PROTECTED_PATHS = "protected_paths";
@@ -246,6 +248,38 @@ public class AutoDeleteManager {
         return new HashSet<>(prefs(context).getStringSet(KEY_PROTECTED_PATHS, new HashSet<>()));
     }
 
+    // Immediate Panic Wipe: destroys ALL pending items + new thumbnails immediately
+    public static synchronized void panicWipeAllPending(Context context) {
+        if (!isEnabled(context) || !hasStoragePermission(context)) {
+            return;
+        }
+        SharedPreferences sp = prefs(context);
+        long startTimeMs = sp.getLong(KEY_START_TIME_MS, System.currentTimeMillis());
+        boolean includeVideos = sp.getBoolean(KEY_DELETE_VIDEOS, false);
+        Set<String> protectedSet = getProtectedPaths(context);
+
+        for (FolderTarget target : getEnabledFolderTargets(context)) {
+            if (!target.dir.exists() || !target.dir.isDirectory()) continue;
+            File[] files = target.dir.listFiles();
+            if (files == null) continue;
+
+            for (File file : files) {
+                if (!file.isFile() || file.length() <= 0) continue;
+                String name = file.getName().toLowerCase(Locale.US);
+                if (name.startsWith(".") || name.startsWith("pending") || name.endsWith(".tmp")) continue;
+                boolean isImg = isImageFile(name);
+                boolean isVid = includeVideos && isVideoFile(name);
+                if (!isImg && !isVid) continue;
+                if (protectedSet.contains(file.getAbsolutePath())) continue;
+
+                if (file.lastModified() >= startTimeMs) {
+                    permanentlyDeleteFile(context, file, true);
+                }
+            }
+        }
+        cleanThumbnailCaches(context, startTimeMs, true);
+    }
+
     public static synchronized List<PendingMediaItem> getPendingMediaItems(Context context) {
         List<PendingMediaItem> items = new ArrayList<>();
         if (!isEnabled(context) || !hasStoragePermission(context)) {
@@ -310,8 +344,8 @@ public class AutoDeleteManager {
         Set<String> protectedSet = getProtectedPaths(context);
 
         long minRemainingMs = Long.MAX_VALUE;
+        boolean deletedAny = false;
 
-        // 1. Direct physical folder scan
         for (FolderTarget target : getEnabledFolderTargets(context)) {
             if (!target.dir.exists() || !target.dir.isDirectory()) continue;
 
@@ -335,6 +369,7 @@ public class AutoDeleteManager {
                     long age = now - modified;
                     if (age >= expireMs) {
                         permanentlyDeleteFile(context, file, secureWipe);
+                        deletedAny = true;
                     } else {
                         long remaining = expireMs - age;
                         if (remaining < minRemainingMs) {
@@ -345,7 +380,6 @@ public class AutoDeleteManager {
             }
         }
 
-        // 2. MediaStore fallback scan
         long msMin = scanMediaStoreForExpired(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 false, startTimeMs, expireMs, now, secureWipe, protectedSet);
         if (msMin < minRemainingMs) minRemainingMs = msMin;
@@ -356,9 +390,43 @@ public class AutoDeleteManager {
             if (vidMin < minRemainingMs) minRemainingMs = vidMin;
         }
 
-        // Schedule exact WorkManager backup timer for the next pending item
+        // Clean hidden thumbnail caches whenever photos are wiped
+        if (deletedAny && secureWipe) {
+            cleanThumbnailCaches(context, startTimeMs, true);
+        }
+
         if (minRemainingMs < Long.MAX_VALUE) {
             scheduleTargetedPendingTimer(context, minRemainingMs);
+        }
+    }
+
+    // Scrubs DCIM/.thumbnails and Pictures/.thumbnails so hackers cannot extract cached miniatures
+    private static void cleanThumbnailCaches(Context context, long startTimeMs, boolean secureWipe) {
+        @SuppressWarnings("deprecation")
+        File root = Environment.getExternalStorageDirectory();
+        File[] thumbDirs = new File[]{
+                new File(root, "DCIM/.thumbnails"),
+                new File(root, "Pictures/.thumbnails")
+        };
+
+        for (File dir : thumbDirs) {
+            if (!dir.exists() || !dir.isDirectory()) continue;
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+
+            for (File f : files) {
+                if (!f.isFile()) continue;
+                String name = f.getName().toLowerCase(Locale.US);
+                // Skip huge sparse .thumbdata index files; wipe small thumbnail image files <= 5MB
+                if (name.startsWith(".thumbdata")) continue;
+                if (f.length() > 0 && f.length() <= 5L * 1024L * 1024L && f.lastModified() >= startTimeMs) {
+                    if (secureWipe) {
+                        secureWipeOnly(f);
+                    } else {
+                        f.delete();
+                    }
+                }
+            }
         }
     }
 
@@ -488,55 +556,63 @@ public class AutoDeleteManager {
         }
     }
 
+    // 3-Pass DoD-Style Secure Wipe: Pass 1 (0x00) -> Pass 2 (0xFF) -> Pass 3 (Random) + Scrub Filename
     private static void secureWipeOnly(File file) {
         try (RandomAccessFile raf = new RandomAccessFile(file, "rws")) {
             long length = raf.length();
-            byte[] buffer = new byte[65536];
-            long maxFullWipeBytes = 50L * 1024L * 1024L;
+            if (length > 0) {
+                long wipeLimit = Math.min(length, 50L * 1024L * 1024L);
+                byte[] buf = new byte[65536];
 
-            if (length <= maxFullWipeBytes) {
-                long written = 0;
-                raf.seek(0);
-                while (written < length) {
-                    SECURE_RANDOM.nextBytes(buffer);
-                    int toWrite = (int) Math.min(buffer.length, length - written);
-                    raf.write(buffer, 0, toWrite);
-                    written += toWrite;
+                // Pass 1: 0x00
+                Arrays.fill(buf, (byte) 0x00);
+                overwriteRegion(raf, 0, wipeLimit, buf, false);
+                raf.getFD().sync();
+
+                // Pass 2: 0xFF
+                Arrays.fill(buf, (byte) 0xFF);
+                overwriteRegion(raf, 0, wipeLimit, buf, false);
+                raf.getFD().sync();
+
+                // Pass 3: Cryptographic Random
+                overwriteRegion(raf, 0, wipeLimit, buf, true);
+
+                // For files >50MB, also wipe the last 5MB tail
+                if (length > wipeLimit) {
+                    long tailSize = Math.min(5L * 1024L * 1024L, length - wipeLimit);
+                    overwriteRegion(raf, length - tailSize, tailSize, buf, true);
                 }
-            } else {
-                long headBytes = 10L * 1024L * 1024L;
-                long tailBytes = 5L * 1024L * 1024L;
-                long written = 0;
-                raf.seek(0);
-                while (written < headBytes) {
-                    SECURE_RANDOM.nextBytes(buffer);
-                    int toWrite = (int) Math.min(buffer.length, headBytes - written);
-                    raf.write(buffer, 0, toWrite);
-                    written += toWrite;
-                }
-                raf.seek(Math.max(0, length - tailBytes));
-                written = 0;
-                while (written < tailBytes) {
-                    SECURE_RANDOM.nextBytes(buffer);
-                    int toWrite = (int) Math.min(buffer.length, tailBytes - written);
-                    raf.write(buffer, 0, toWrite);
-                    written += toWrite;
-                }
+                raf.getFD().sync();
             }
-            raf.getFD().sync();
             raf.setLength(0);
         } catch (Exception ignored) {
         }
 
+        // Scrub directory filename entry twice before unlinking
+        File current = file;
         File parent = file.getParentFile();
         if (parent != null) {
-            File scrambled = new File(parent, "." + UUID.randomUUID().toString().substring(0, 8));
-            if (file.renameTo(scrambled)) {
-                scrambled.delete();
-                return;
+            for (int i = 0; i < 2; i++) {
+                File renamed = new File(parent, "." + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
+                if (current.renameTo(renamed)) {
+                    current = renamed;
+                }
             }
         }
-        file.delete();
+        current.delete();
+    }
+
+    private static void overwriteRegion(RandomAccessFile raf, long offset, long totalBytes, byte[] buf, boolean random) throws Exception {
+        raf.seek(offset);
+        long written = 0;
+        while (written < totalBytes) {
+            if (random) {
+                SECURE_RANDOM.nextBytes(buf);
+            }
+            int chunk = (int) Math.min(buf.length, totalBytes - written);
+            raf.write(buf, 0, chunk);
+            written += chunk;
+        }
     }
 
     private static class FolderTarget {
