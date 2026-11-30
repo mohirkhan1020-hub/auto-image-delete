@@ -29,8 +29,8 @@ import java.util.TimeZone;
 
 public class ClockActivity extends AppCompatActivity {
 
-    // Change this value to set how long you must hold the clock (3000L = 3 seconds, 5000L = 5 seconds)
-    private static final long VAULT_HOLD_DURATION_MS = 10000L;
+    // Hold duration in milliseconds (3000L = 3 seconds)
+    private static final long VAULT_HOLD_DURATION_MS = 3000L;
 
     private TextView tvClockTime;
     private TextView tvClockSeconds;
@@ -44,6 +44,7 @@ public class ClockActivity extends AppCompatActivity {
     private boolean swRunning = false;
     private long swElapsedMs = 0L;
     private long swStartTimestamp = 0L;
+    private int wrongPinCount = 0;
 
     private final Runnable vaultHoldRunnable = this::handleSecretVaultTrigger;
 
@@ -73,7 +74,6 @@ public class ClockActivity extends AppCompatActivity {
 
         tvClockTimezone.setText(TimeZone.getDefault().getID());
 
-        // Custom hold duration listener: triggers only if finger is held for VAULT_HOLD_DURATION_MS
         clockTriggerArea.setOnTouchListener((v, event) -> {
             switch (event.getAction()) {
                 case MotionEvent.ACTION_DOWN:
@@ -88,7 +88,6 @@ public class ClockActivity extends AppCompatActivity {
             return false;
         });
 
-        // One-time tip on very first launch
         SharedPreferences sp = AutoDeleteManager.prefs(this);
         if (!sp.getBoolean(AutoDeleteManager.KEY_FIRST_TIP_SHOWN, false)) {
             sp.edit().putBoolean(AutoDeleteManager.KEY_FIRST_TIP_SHOWN, true).apply();
@@ -96,7 +95,6 @@ public class ClockActivity extends AppCompatActivity {
             Toast.makeText(this, "Tip: Hold the Clock time for " + sec + " seconds to open Vault.", Toast.LENGTH_LONG).show();
         }
 
-        // Functional Stopwatch
         btnStopwatchStart.setOnClickListener(v -> {
             if (!swRunning) {
                 swStartTimestamp = System.currentTimeMillis() - swElapsedMs;
@@ -181,7 +179,8 @@ public class ClockActivity extends AppCompatActivity {
                     @Override
                     public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
                         super.onAuthenticationSucceeded(result);
-                        openVault();
+                        wrongPinCount = 0;
+                        openVault(false);
                     }
 
                     @Override
@@ -222,7 +221,8 @@ public class ClockActivity extends AppCompatActivity {
                     AutoDeleteManager.prefs(this).edit()
                             .putString(AutoDeleteManager.KEY_VAULT_PIN, pin)
                             .apply();
-                    openVault();
+                    wrongPinCount = 0;
+                    openVault(false);
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -235,10 +235,24 @@ public class ClockActivity extends AppCompatActivity {
                 .setView(input)
                 .setPositiveButton("Unlock", (d, w) -> {
                     String entered = input.getText().toString().trim();
+                    String decoyPin = AutoDeleteManager.prefs(this)
+                            .getString(AutoDeleteManager.KEY_DECOY_PIN, "");
+
                     if (entered.equals(savedPin)) {
-                        openVault();
+                        wrongPinCount = 0;
+                        openVault(false);
+                    } else if (!decoyPin.isEmpty() && entered.equals(decoyPin)) {
+                        wrongPinCount = 0;
+                        openVault(true); // Opens Fake / Decoy empty vault!
                     } else {
+                        wrongPinCount++;
                         Toast.makeText(this, "Wrong PIN", Toast.LENGTH_SHORT).show();
+
+                        // Capture silent Intruder Selfie after 3 consecutive wrong attempts
+                        if (wrongPinCount >= 3 && AutoDeleteManager.prefs(this)
+                                .getBoolean(AutoDeleteManager.KEY_INTRUDER_SELFIE, false)) {
+                            IntruderManager.captureSilentSelfie(this, this);
+                        }
                     }
                 })
                 .setNegativeButton("Cancel", null)
@@ -254,7 +268,9 @@ public class ClockActivity extends AppCompatActivity {
         return et;
     }
 
-    private void openVault() {
-        startActivity(new Intent(this, VaultActivity.class));
+    private void openVault(boolean isDecoy) {
+        Intent intent = new Intent(this, VaultActivity.class);
+        intent.putExtra(VaultActivity.EXTRA_IS_DECOY, isDecoy);
+        startActivity(intent);
     }
 }
