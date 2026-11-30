@@ -64,9 +64,10 @@ public class AutoDeleteManager {
     private static final String KEY_PROTECTED_PATHS = "protected_paths";
 
     private static final int ALARM_REQUEST_CODE = 2026;
-    private static final long CHECK_INTERVAL_MS = 60_000L; // 60s interval to avoid Honor PowerGenie throttling
+    private static final long CHECK_INTERVAL_MS = 60_000L;
     private static final String WORK_URI_WATCHER = "media_uri_watcher";
     private static final String WORK_PERIODIC_BACKUP = "periodic_delete_backup";
+    private static final String WORK_PENDING_TIMER = "pending_photo_timer";
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
@@ -134,6 +135,7 @@ public class AutoDeleteManager {
         WorkManager wm = WorkManager.getInstance(context.getApplicationContext());
         wm.cancelUniqueWork(WORK_URI_WATCHER);
         wm.cancelUniqueWork(WORK_PERIODIC_BACKUP);
+        wm.cancelUniqueWork(WORK_PENDING_TIMER);
     }
 
     public static void armAllWatchers(Context context, boolean replaceUriWatcher) {
@@ -190,6 +192,21 @@ public class AutoDeleteManager {
                 WORK_URI_WATCHER,
                 replace ? ExistingWorkPolicy.APPEND_OR_REPLACE : ExistingWorkPolicy.KEEP,
                 watcher
+        );
+    }
+
+    private static void scheduleTargetedPendingTimer(Context context, long delayMs) {
+        if (!isEnabled(context)) return;
+
+        long safeDelay = Math.max(5_000L, delayMs + 2_000L);
+        OneTimeWorkRequest timerWork = new OneTimeWorkRequest.Builder(DeleteWorker.class)
+                .setInitialDelay(safeDelay, TimeUnit.MILLISECONDS)
+                .build();
+
+        WorkManager.getInstance(context.getApplicationContext()).enqueueUniqueWork(
+                WORK_PENDING_TIMER,
+                ExistingWorkPolicy.REPLACE,
+                timerWork
         );
     }
 
@@ -292,6 +309,9 @@ public class AutoDeleteManager {
         boolean secureWipe = sp.getBoolean(KEY_SECURE_WIPE, true);
         Set<String> protectedSet = getProtectedPaths(context);
 
+        long minRemainingMs = Long.MAX_VALUE;
+
+        // 1. Direct physical folder scan
         for (FolderTarget target : getEnabledFolderTargets(context)) {
             if (!target.dir.exists() || !target.dir.isDirectory()) continue;
 
@@ -311,22 +331,38 @@ public class AutoDeleteManager {
                 if (protectedSet.contains(file.getAbsolutePath())) continue;
 
                 long modified = file.lastModified();
-                if (modified >= startTimeMs && (now - modified) >= expireMs) {
-                    permanentlyDeleteFile(context, file, secureWipe);
+                if (modified >= startTimeMs) {
+                    long age = now - modified;
+                    if (age >= expireMs) {
+                        permanentlyDeleteFile(context, file, secureWipe);
+                    } else {
+                        long remaining = expireMs - age;
+                        if (remaining < minRemainingMs) {
+                            minRemainingMs = remaining;
+                        }
+                    }
                 }
             }
         }
 
-        scanMediaStoreForExpired(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        // 2. MediaStore fallback scan
+        long msMin = scanMediaStoreForExpired(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 false, startTimeMs, expireMs, now, secureWipe, protectedSet);
+        if (msMin < minRemainingMs) minRemainingMs = msMin;
 
         if (includeVideos) {
-            scanMediaStoreForExpired(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            long vidMin = scanMediaStoreForExpired(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                     true, startTimeMs, expireMs, now, secureWipe, protectedSet);
+            if (vidMin < minRemainingMs) minRemainingMs = vidMin;
+        }
+
+        // Schedule exact WorkManager backup timer for the next pending item
+        if (minRemainingMs < Long.MAX_VALUE) {
+            scheduleTargetedPendingTimer(context, minRemainingMs);
         }
     }
 
-    private static void scanMediaStoreForExpired(
+    private static long scanMediaStoreForExpired(
             Context context,
             Uri collection,
             boolean isVideo,
@@ -336,6 +372,7 @@ public class AutoDeleteManager {
             boolean secureWipe,
             Set<String> protectedSet
     ) {
+        long minRemainingMs = Long.MAX_VALUE;
         SharedPreferences sp = prefs(context);
         boolean camEnabled = sp.getBoolean(KEY_FOLDER_CAMERA, true);
         boolean waGalEnabled = sp.getBoolean(KEY_FOLDER_WA_GALLERY, true);
@@ -357,7 +394,7 @@ public class AutoDeleteManager {
                 new String[]{String.valueOf(startTimeSec)},
                 null
         )) {
-            if (cursor == null) return;
+            if (cursor == null) return minRemainingMs;
 
             int idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID);
             int dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA);
@@ -386,24 +423,33 @@ public class AutoDeleteManager {
                 File file = new File(path);
                 long fileTimeMs = file.exists() ? Math.max(file.lastModified(), dateAddedMs) : dateAddedMs;
 
-                if (fileTimeMs >= startTimeMs && (now - fileTimeMs) >= expireMs) {
-                    if (file.exists()) {
-                        if (secureWipe) {
-                            secureWipeOnly(file);
-                        } else {
-                            file.delete();
+                if (fileTimeMs >= startTimeMs) {
+                    long age = now - fileTimeMs;
+                    if (age >= expireMs) {
+                        if (file.exists()) {
+                            if (secureWipe) {
+                                secureWipeOnly(file);
+                            } else {
+                                file.delete();
+                            }
+                        }
+                        long id = cursor.getLong(idCol);
+                        try {
+                            resolver.delete(ContentUris.withAppendedId(collection, id), null, null);
+                        } catch (Exception ignored) {
+                        }
+                        MediaScannerConnection.scanFile(context, new String[]{path}, null, null);
+                    } else {
+                        long remaining = expireMs - age;
+                        if (remaining < minRemainingMs) {
+                            minRemainingMs = remaining;
                         }
                     }
-                    long id = cursor.getLong(idCol);
-                    try {
-                        resolver.delete(ContentUris.withAppendedId(collection, id), null, null);
-                    } catch (Exception ignored) {
-                    }
-                    MediaScannerConnection.scanFile(context, new String[]{path}, null, null);
                 }
             }
         } catch (Exception ignored) {
         }
+        return minRemainingMs;
     }
 
     public static void permanentlyDeleteFile(Context context, File file, boolean secureWipe) {
