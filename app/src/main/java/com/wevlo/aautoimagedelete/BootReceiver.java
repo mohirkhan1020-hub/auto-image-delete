@@ -1,4 +1,4 @@
-package com.example.autodeletecamera;
+package com.wevlo.aautoimagedelete;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -10,8 +10,8 @@ public class BootReceiver extends BroadcastReceiver {
         if (intent != null && Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
             Context appContext = context.getApplicationContext();
             if (AutoDeleteManager.isEnabled(appContext)) {
-                AutoDeleteManager.armAllWatchers(appContext);
+                AutoDeleteManager.armAllWatchers(appContext, true);
             }
         }
     }
-}
+}x
