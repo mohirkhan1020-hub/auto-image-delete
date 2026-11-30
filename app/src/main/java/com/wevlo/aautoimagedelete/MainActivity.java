@@ -1,10 +1,14 @@
 package com.example.autodeletecamera;
 
 import android.Manifest;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.widget.Button;
 import android.widget.EditText;
@@ -13,244 +17,190 @@ import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.camera.core.CameraSelector;
-import androidx.camera.core.ImageCapture;
-import androidx.camera.core.ImageCaptureException;
-import androidx.camera.core.Preview;
-import androidx.camera.lifecycle.ProcessCameraProvider;
-import androidx.camera.view.PreviewView;
 import androidx.core.content.ContextCompat;
-import androidx.work.Data;
-import androidx.work.ExistingWorkPolicy;
-import androidx.work.OneTimeWorkRequest;
-import androidx.work.WorkManager;
 
-import com.google.common.util.concurrent.ListenableFuture;
-
-import java.io.File;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends AppCompatActivity {
 
-    private PreviewView previewView;
+    public static final String PREFS_NAME = "auto_delete_prefs";
+    public static final String KEY_ENABLED = "monitor_enabled";
+    public static final String KEY_TIMER_MINUTES = "timer_minutes";
+    public static final String KEY_START_TIME_SEC = "monitor_start_sec";
+
+    private TextView tvPermissionStatus;
+    private TextView tvMonitorStatus;
     private EditText etTimerMinutes;
-    private Button btnCapture;
-    private Button btnSetTimer;
-    private TextView tvStatus;
+    private Button btnGrantPermission;
+    private Button btnStartMonitor;
+    private Button btnStopMonitor;
 
-    private ImageCapture imageCapture;
-
-    // Tracks the most recently captured photo so user can also set/update timer after capture
-    private String lastCapturedFilePath = null;
-    private String lastWorkUniqueName = null;
-
-    private final ActivityResultLauncher<String[]> permissionLauncher =
-            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
-                Boolean cameraGranted = result.get(Manifest.permission.CAMERA);
-                if (Boolean.TRUE.equals(cameraGranted)) {
-                    startCamera();
-                } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-                        == PackageManager.PERMISSION_GRANTED) {
-                    startCamera();
-                } else {
-                    Toast.makeText(this, "Camera permission is required to use this app.", Toast.LENGTH_LONG).show();
-                }
-            });
+    private final ActivityResultLauncher<String[]> runtimePermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> updateUI());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        previewView = findViewById(R.id.previewView);
+        tvPermissionStatus = findViewById(R.id.tvPermissionStatus);
+        tvMonitorStatus = findViewById(R.id.tvMonitorStatus);
         etTimerMinutes = findViewById(R.id.etTimerMinutes);
-        btnCapture = findViewById(R.id.btnCapture);
-        btnSetTimer = findViewById(R.id.btnSetTimer);
-        tvStatus = findViewById(R.id.tvStatus);
+        btnGrantPermission = findViewById(R.id.btnGrantPermission);
+        btnStartMonitor = findViewById(R.id.btnStartMonitor);
+        btnStopMonitor = findViewById(R.id.btnStopMonitor);
 
-        requestRequiredPermissions();
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        long savedMinutes = prefs.getLong(KEY_TIMER_MINUTES, 5);
+        etTimerMinutes.setText(String.valueOf(savedMinutes));
 
-        btnCapture.setOnClickListener(v -> capturePhoto());
-
-        // Allows setting or updating the deletion timer AFTER capturing a photo
-        btnSetTimer.setOnClickListener(v -> updateTimerAfterCapture());
+        btnGrantPermission.setOnClickListener(v -> requestAllPermissions());
+        btnStartMonitor.setOnClickListener(v -> startMonitor());
+        btnStopMonitor.setOnClickListener(v -> stopMonitor());
     }
 
-    private void requestRequiredPermissions() {
-        List<String> permissionsToRequest = new ArrayList<>();
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateUI();
+    }
 
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-                != PackageManager.PERMISSION_GRANTED) {
-            permissionsToRequest.add(Manifest.permission.CAMERA);
+    private boolean hasStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Required on Android 11+ to silently delete photos taken by the main Camera app
+            return Environment.isExternalStorageManager();
+        } else {
+            boolean readGranted = ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            boolean writeGranted = ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+            return readGranted && writeGranted;
         }
+    }
 
-        // Request POST_NOTIFICATIONS on Android 13+ (API 33+)
+    private void requestAllPermissions() {
+        List<String> perms = new ArrayList<>();
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
-                permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS);
+                perms.add(Manifest.permission.POST_NOTIFICATIONS);
             }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES)
+                    != PackageManager.PERMISSION_GRANTED) {
+                perms.add(Manifest.permission.READ_MEDIA_IMAGES);
+            }
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            perms.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+            perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
         }
 
-        if (permissionsToRequest.isEmpty()) {
-            startCamera();
-        } else {
-            // If CAMERA is already granted, start camera immediately while requesting notification permission
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-                    == PackageManager.PERMISSION_GRANTED) {
-                startCamera();
-            }
-            permissionLauncher.launch(permissionsToRequest.toArray(new String[0]));
+        if (!perms.isEmpty()) {
+            runtimePermissionLauncher.launch(perms.toArray(new String[0]));
         }
-    }
 
-    private void startCamera() {
-        ListenableFuture<ProcessCameraProvider> cameraProviderFuture =
-                ProcessCameraProvider.getInstance(this);
-
-        cameraProviderFuture.addListener(() -> {
+        // On Android 11+, open Settings to grant "All files access"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
             try {
-                ProcessCameraProvider cameraProvider = cameraProviderFuture.get();
-
-                Preview preview = new Preview.Builder().build();
-                preview.setSurfaceProvider(previewView.getSurfaceProvider());
-
-                imageCapture = new ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                        .build();
-
-                CameraSelector cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA;
-
-                cameraProvider.unbindAll();
-                cameraProvider.bindToLifecycle(this, cameraSelector, preview, imageCapture);
-
-            } catch (ExecutionException | InterruptedException e) {
-                Toast.makeText(this, "Failed to start camera: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } catch (Exception e) {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                startActivity(intent);
             }
-        }, ContextCompat.getMainExecutor(this));
+        }
     }
 
-    private void capturePhoto() {
-        if (imageCapture == null) {
-            Toast.makeText(this, "Camera is not ready yet.", Toast.LENGTH_SHORT).show();
+    private void startMonitor() {
+        if (!hasStoragePermission()) {
+            Toast.makeText(this, "Please grant Storage / All Files permission first!", Toast.LENGTH_LONG).show();
+            requestAllPermissions();
             return;
         }
 
-        // Save to app-specific external storage (no WRITE_EXTERNAL_STORAGE permission needed)
-        File storageDir = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
-        if (storageDir != null && !storageDir.exists()) {
-            storageDir.mkdirs();
+        // Also request notification permission on Android 13+ if not yet granted
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            runtimePermissionLauncher.launch(new String[]{Manifest.permission.POST_NOTIFICATIONS});
         }
 
-        String timeStamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
-        File photoFile = new File(storageDir, "AUTO_DEL_" + timeStamp + ".jpg");
-
-        ImageCapture.OutputFileOptions outputOptions =
-                new ImageCapture.OutputFileOptions.Builder(photoFile).build();
-
-        btnCapture.setEnabled(false);
-
-        imageCapture.takePicture(
-                outputOptions,
-                ContextCompat.getMainExecutor(this),
-                new ImageCapture.OnImageSavedCallback() {
-                    @Override
-                    public void onImageSaved(@NonNull ImageCapture.OutputFileResults outputFileResults) {
-                        btnCapture.setEnabled(true);
-
-                        lastCapturedFilePath = photoFile.getAbsolutePath();
-                        lastWorkUniqueName = "delete_" + photoFile.getName();
-
-                        long minutes = parseTimerMinutes();
-                        if (minutes > 0) {
-                            // Timer was already entered before capture -> schedule immediately
-                            scheduleDeletionWork(lastCapturedFilePath, lastWorkUniqueName, minutes);
-
-                            String msg = "Photo captured! Permanent deletion scheduled in " + minutes + " min(s).";
-                            tvStatus.setText(msg);
-                            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
-                        } else {
-                            // Timer was empty/0 -> user can enter minutes and tap "Set Timer" after capture
-                            String msg = "Photo captured! Enter minutes and tap 'Set Timer' to schedule deletion.";
-                            tvStatus.setText(msg);
-                            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
-                        }
-                    }
-
-                    @Override
-                    public void onError(@NonNull ImageCaptureException exception) {
-                        btnCapture.setEnabled(true);
-                        Toast.makeText(
-                                MainActivity.this,
-                                "Capture failed: " + exception.getMessage(),
-                                Toast.LENGTH_SHORT
-                        ).show();
-                    }
-                }
-        );
-    }
-
-    private void updateTimerAfterCapture() {
-        if (lastCapturedFilePath == null || lastWorkUniqueName == null) {
-            Toast.makeText(this, "Take a photo first, or enter minutes before capturing.", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        File photoFile = new File(lastCapturedFilePath);
-        if (!photoFile.exists()) {
-            Toast.makeText(this, "Last photo has already been deleted.", Toast.LENGTH_SHORT).show();
-            lastCapturedFilePath = null;
-            return;
-        }
-
-        long minutes = parseTimerMinutes();
-        if (minutes <= 0) {
-            etTimerMinutes.setError("Enter a valid number greater than 0");
-            return;
-        }
-
-        scheduleDeletionWork(lastCapturedFilePath, lastWorkUniqueName, minutes);
-
-        String msg = "Timer set! Photo will be permanently deleted in " + minutes + " min(s).";
-        tvStatus.setText(msg);
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
-    }
-
-    private void scheduleDeletionWork(String filePath, String uniqueWorkName, long delayMinutes) {
-        Data inputData = new Data.Builder()
-                .putString(DeleteWorker.KEY_FILE_PATH, filePath)
-                .build();
-
-        OneTimeWorkRequest deleteWorkRequest = new OneTimeWorkRequest.Builder(DeleteWorker.class)
-                .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
-                .setInputData(inputData)
-                .build();
-
-        // REPLACE ensures changing the timer after capture overwrites the previous schedule for this photo
-        WorkManager.getInstance(getApplicationContext()).enqueueUniqueWork(
-                uniqueWorkName,
-                ExistingWorkPolicy.REPLACE,
-                deleteWorkRequest
-        );
-    }
-
-    private long parseTimerMinutes() {
         String text = etTimerMinutes.getText().toString().trim();
         if (TextUtils.isEmpty(text)) {
-            return -1;
+            etTimerMinutes.setError("Enter minutes");
+            return;
         }
+
+        long minutes;
         try {
-            return Long.parseLong(text);
+            minutes = Long.parseLong(text);
         } catch (NumberFormatException e) {
-            return -1;
+            etTimerMinutes.setError("Invalid number");
+            return;
+        }
+
+        if (minutes <= 0) {
+            etTimerMinutes.setError("Must be greater than 0");
+            return;
+        }
+
+        // Save config & current timestamp so ONLY new photos taken from now on are deleted
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        boolean wasAlreadyRunning = prefs.getBoolean(KEY_ENABLED, false);
+        SharedPreferences.Editor editor = prefs.edit();
+        editor.putBoolean(KEY_ENABLED, true);
+        editor.putLong(KEY_TIMER_MINUTES, minutes);
+        if (!wasAlreadyRunning) {
+            editor.putLong(KEY_START_TIME_SEC, System.currentTimeMillis() / 1000L);
+        }
+        editor.apply();
+
+        Intent serviceIntent = new Intent(this, CameraMonitorService.class);
+        ContextCompat.startForegroundService(this, serviceIntent);
+
+        updateUI();
+        Toast.makeText(
+                this,
+                "Auto-Delete ON! Main camera photos will delete after " + minutes + " min(s).",
+                Toast.LENGTH_LONG
+        ).show();
+    }
+
+    private void stopMonitor() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().putBoolean(KEY_ENABLED, false).apply();
+
+        Intent serviceIntent = new Intent(this, CameraMonitorService.class);
+        stopService(serviceIntent);
+
+        updateUI();
+        Toast.makeText(this, "Auto-Delete Monitor stopped.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void updateUI() {
+        if (hasStoragePermission()) {
+            tvPermissionStatus.setText("Storage Permission: GRANTED (Ready)");
+            tvPermissionStatus.setTextColor(0xFF2E7D32);
+            btnGrantPermission.setEnabled(false);
+        } else {
+            tvPermissionStatus.setText("Storage Permission: NOT GRANTED (Tap below to allow)");
+            tvPermissionStatus.setTextColor(0xFFD32F2F);
+            btnGrantPermission.setEnabled(true);
+        }
+
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        boolean enabled = prefs.getBoolean(KEY_ENABLED, false);
+        long minutes = prefs.getLong(KEY_TIMER_MINUTES, 5);
+
+        if (enabled) {
+            tvMonitorStatus.setText("Status: ACTIVE (" + minutes + " min auto-delete)\nYou can close this app and use your normal Camera.");
+            tvMonitorStatus.setTextColor(0xFF2E7D32);
+        } else {
+            tvMonitorStatus.setText("Status: STOPPED");
+            tvMonitorStatus.setTextColor(0xFF555555);
         }
     }
 }
