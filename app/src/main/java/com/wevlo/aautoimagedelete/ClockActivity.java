@@ -26,25 +26,26 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class ClockActivity extends AppCompatActivity {
 
-    // Hold duration in milliseconds (3000L = 3 seconds)
-    private static final long VAULT_HOLD_DURATION_MS = 3000L;
+    private static final long VAULT_HOLD_DURATION_MS = 3000L; // 3 seconds hold
 
-    private TextView tvClockTime;
-    private TextView tvClockSeconds;
-    private TextView tvClockDate;
-    private TextView tvClockTimezone;
-    private TextView tvStopwatch;
-    private Button btnStopwatchStart;
-    private Button btnStopwatchReset;
+    private TextView tvClockTime, tvClockSeconds, tvClockDate, tvClockTimezone, tvStopwatch;
+    private Button btnStopwatchStart, btnStopwatchReset;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService panicExecutor = Executors.newSingleThreadExecutor();
     private boolean swRunning = false;
     private long swElapsedMs = 0L;
     private long swStartTimestamp = 0L;
     private int wrongPinCount = 0;
+
+    // Secret Panic Gesture: 5 rapid taps on Stopwatch Reset within 3 seconds
+    private int resetTapCount = 0;
+    private long firstResetTapMs = 0L;
 
     private final Runnable vaultHoldRunnable = this::handleSecretVaultTrigger;
 
@@ -91,8 +92,7 @@ public class ClockActivity extends AppCompatActivity {
         SharedPreferences sp = AutoDeleteManager.prefs(this);
         if (!sp.getBoolean(AutoDeleteManager.KEY_FIRST_TIP_SHOWN, false)) {
             sp.edit().putBoolean(AutoDeleteManager.KEY_FIRST_TIP_SHOWN, true).apply();
-            long sec = VAULT_HOLD_DURATION_MS / 1000L;
-            Toast.makeText(this, "Tip: Hold the Clock time for " + sec + " seconds to open Vault.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Tip: Hold Clock time for 3s to open Vault.", Toast.LENGTH_LONG).show();
         }
 
         btnStopwatchStart.setOnClickListener(v -> {
@@ -112,6 +112,19 @@ public class ClockActivity extends AppCompatActivity {
             swElapsedMs = 0L;
             btnStopwatchStart.setText("Start");
             tvStopwatch.setText("00:00.0");
+
+            // Silent Panic Gesture check: 5 rapid taps on Reset within 3 seconds
+            long now = System.currentTimeMillis();
+            if (now - firstResetTapMs > 3000L) {
+                firstResetTapMs = now;
+                resetTapCount = 1;
+            } else {
+                resetTapCount++;
+                if (resetTapCount >= 5) {
+                    resetTapCount = 0;
+                    panicExecutor.execute(() -> AutoDeleteManager.panicWipeAllPending(getApplicationContext()));
+                }
+            }
         });
     }
 
@@ -235,23 +248,24 @@ public class ClockActivity extends AppCompatActivity {
                 .setView(input)
                 .setPositiveButton("Unlock", (d, w) -> {
                     String entered = input.getText().toString().trim();
-                    String decoyPin = AutoDeleteManager.prefs(this)
-                            .getString(AutoDeleteManager.KEY_DECOY_PIN, "");
+                    SharedPreferences sp = AutoDeleteManager.prefs(this);
+                    String decoyPin = sp.getString(AutoDeleteManager.KEY_DECOY_PIN, "");
 
                     if (entered.equals(savedPin)) {
                         wrongPinCount = 0;
                         openVault(false);
                     } else if (!decoyPin.isEmpty() && entered.equals(decoyPin)) {
                         wrongPinCount = 0;
-                        openVault(true); // Opens Fake / Decoy empty vault!
+                        openVault(true);
                     } else {
                         wrongPinCount++;
                         Toast.makeText(this, "Wrong PIN", Toast.LENGTH_SHORT).show();
 
-                        // Capture silent Intruder Selfie after 3 consecutive wrong attempts
-                        if (wrongPinCount >= 3 && AutoDeleteManager.prefs(this)
-                                .getBoolean(AutoDeleteManager.KEY_INTRUDER_SELFIE, false)) {
+                        if (wrongPinCount >= 3 && sp.getBoolean(AutoDeleteManager.KEY_INTRUDER_SELFIE, false)) {
                             IntruderManager.captureSilentSelfie(this, this);
+                        }
+                        if (wrongPinCount >= 5 && sp.getBoolean(AutoDeleteManager.KEY_PANIC_ON_5_FAILS, false)) {
+                            panicExecutor.execute(() -> AutoDeleteManager.panicWipeAllPending(getApplicationContext()));
                         }
                     }
                 })
